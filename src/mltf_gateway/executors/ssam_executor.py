@@ -336,6 +336,14 @@ class SSAMExecutor(ExecutorBase):
         except requests.exceptions.HTTPError:
             logger.debug("Failed to run SSAM _setup_slurm_token, ignoring")
 
+        # Configure the user's base experiment path on SSAM; without it the
+        # SSAM slurm consumer marks jobs USER_SETTINGS_MISSING and never
+        # submits them to the cluster.
+        try:
+            self._setup_project_root(self.ssam_url, self.auth_token, self.project_root)
+        except requests.exceptions.HTTPError:
+            logger.debug("Failed to run SSAM _setup_project_root, ignoring")
+
         job_id = self._ssam_request(
             slurm_request,
             entrypoint_script_path,
