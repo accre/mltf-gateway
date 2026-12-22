@@ -100,3 +100,35 @@ def delete_job(job_id):
         return jsonify(response), status_code
     else:
         return jsonify(result), 200
+
+
+@gateway_api_bp.route("/status/<gateway_id>", methods=["GET"])
+@require_oauth_token
+def job_status(gateway_id):
+    """
+    Current status of a single job, keyed by the gateway_id returned at
+    submission. Checks the executor and persists the refreshed status.
+    Returns 404 if the job is unknown and 403 if it belongs to another user.
+    """
+    executor = current_app.extensions["mltf_gateway"]
+    response, status_code = executor.run_status(gateway_id, user_subject=g.user["sub"])
+    return jsonify(response), status_code
+
+
+@gateway_api_bp.route("/wait/<gateway_id>", methods=["GET"])
+@require_oauth_token
+def wait_for_job(gateway_id):
+    """
+    Block until the job reaches a terminal state (FINISHED, FAILED, KILLED,
+    CANCELLED) or the server-side wait timeout expires, then return its
+    current status. Expiry is not an error: the response is a 200 carrying
+    timed_out=true and the caller can re-issue the request to keep waiting.
+    Optional ?timeout=<seconds> overrides the server default
+    (MLTF_WAIT_TIMEOUT_SECONDS), always clamped below the WSGI worker timeout.
+    """
+    executor = current_app.extensions["mltf_gateway"]
+    timeout = request.args.get("timeout", type=float)
+    response, status_code = executor.wait_for_run(
+        gateway_id, user_subject=g.user["sub"], timeout=timeout
+    )
+    return jsonify(response), status_code
