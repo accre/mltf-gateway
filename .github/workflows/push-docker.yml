@@ -1,29 +1,62 @@
-name: Push Docker Image
+# Builds and pushes ghcr.io/accre/mltf-gateway: sha-<shortsha> on every
+# push and dispatch, plus latest on the default branch; pull requests build only.
+name: Container Image CI
 
 on:
   push:
     branches:
-      - 'main'
+      - main
+  pull_request:
+  workflow_dispatch:
 
+# The automatic GITHUB_TOKEN must be allowed to push to the package registry.
 permissions:
   contents: read
   packages: write
 
+# Avoid running duplicate builds for the same ref at the same time.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  commit-docker-latest:
-    runs-on: 
-      - ubuntu-latest
-
-    permissions:
-      contents: read
-      packages: write
-
+  build-push:
+    name: Build & push (${{ github.ref_name }})
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout commit
+      - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Build and push Docker image
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.repository_owner }}" --password-stdin
-          ./ci/mltf-container/build.sh -c -t ghcr.io/accre/mltf-gateway:latest
-          docker push ghcr.io/accre/mltf-gateway:latest
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Tag policy:
+      #   sha-<shortsha>  on every run that pushes
+      #   latest          only on the default branch ({{is_default_branch}})
+      - name: Compute image tags and labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      # Skip the login for pull-request builds (they never push).
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ci/mltf-container/Dockerfile
+          pull: true
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
