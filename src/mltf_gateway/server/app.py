@@ -7,6 +7,7 @@ import time
 from dotenv import load_dotenv
 from flask import Flask, render_template, g, session, jsonify
 from flask_login import login_required
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 import mltf_gateway.server.constants as constants
 from ..executors.ssam_executor import get_jwt_expiration
@@ -114,15 +115,30 @@ def create_app():
     skip_init_db = any("alembic" in arg for arg in sys.argv)
 
     app = Flask(__name__)
+
+    # Trust one hop of X-Forwarded-* so OIDC redirect URIs built with
+    # url_for(..., _external=True) match the public origin behind a proxy.
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
     app.register_blueprint(auth_bp, url_prefix="/auth")
     app.register_blueprint(token_bp, url_prefix="/token")
     app.register_blueprint(token_api_bp, url_prefix="/api/token")
     app.register_blueprint(gateway_api_bp, url_prefix="/api")
     load_dotenv(dotenv_path=os.path.join(os.getcwd(), ".env"), verbose=True)
-    print(os.environ.get("SLURM_TOKEN", None))
 
-    # use env variables or defaults
-    app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "supersecretkey")
+    # Refuse to start with an insecure default: SECRET_KEY signs session
+    # cookies, so a shared fallback would let anyone forge sessions.
+    secret_key = os.environ.get("SECRET_KEY")
+    if not secret_key:
+        raise RuntimeError(
+            "SECRET_KEY environment variable is not set — refusing to start "
+            "with an insecure default. Generate one with: "
+            "python3 -c 'import secrets; print(secrets.token_hex(32))'"
+        )
+    app.config["SECRET_KEY"] = secret_key
+    # TLS terminates at the edge (nginx / ingress), so cookies are only ever
+    # sent over HTTPS.
+    app.config["SESSION_COOKIE_SECURE"] = True
     app.config["SQLALCHEMY_DATABASE_URI"] = os.environ.get(
         "DATABASE_URL", "sqlite:///mltf_gateway.db"
     )
