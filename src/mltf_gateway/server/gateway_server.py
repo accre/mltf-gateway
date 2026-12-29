@@ -6,6 +6,7 @@ import os
 import pickle
 import shlex
 import tempfile
+import time
 import uuid
 
 from mltf_gateway.data_classes import (
@@ -28,6 +29,23 @@ log = logging.getLogger(__name__)
 
 # Very simple persistence for now, can be shoved into SQLite or similar later
 RUN_DATABASE = "gateway_run_db.pkl"
+
+# A run in one of these states will never change again
+TERMINAL_STATUSES = {"FINISHED", "FAILED", "KILLED", "CANCELLED"}
+
+# Defaults for the bounded GET /api/wait/<gateway_id> endpoint: waiting blocks
+# a WSGI worker, so the hard ceiling stays under the worker timeout.
+DEFAULT_WAIT_TIMEOUT_SECONDS = 240.0
+WAIT_TIMEOUT_CEILING_SECONDS = 300.0
+DEFAULT_WAIT_POLL_INTERVAL_SECONDS = 2.0
+
+
+def _env_float(name, default):
+    """Read a float env override, falling back to default on unset/garbage."""
+    try:
+        return float(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
 
 
 def persist_runs(runs):
@@ -164,6 +182,87 @@ class GatewayServer:
         """Get the status of a run."""
         run_ref = RunReference(run_id)
         return self.get_status(run_ref, user_subject)
+
+    def _resolve_run(self, gateway_id: str, user_subject):
+        """
+        Shared lookup for the status/wait endpoints.
+        :return: (run, None) on success, (None, (error_payload, status_code))
+            for unknown jobs (404) and other users' jobs (403)
+        """
+        run_ref = RunReference(gateway_id)
+        try:
+            run = self.reference_to_run(run_ref)
+        except IndexError:
+            return None, ({"error": f"Run with ID '{gateway_id}' not found."}, 404)
+        if not run.can_read(user_subject):
+            return None, ({"error": "Forbidden"}, 403)
+        return run, None
+
+    def run_status(self, gateway_id: str, user_subject):
+        """
+        Live status of a single job, keyed by the gateway_id handed out at
+        submission. Polls the executor through the stored submitted_run
+        handle and persists the refreshed status, since nothing else keeps
+        TaskDescription.status current after submission.
+        :return: (payload, status_code) tuple, like show_details/delete
+        """
+        run, error = self._resolve_run(gateway_id, user_subject)
+        if error:
+            return error
+
+        run.update_status_from_submitted_run()
+        db.session.commit()
+
+        payload = run.to_client_json()
+        payload["status"] = run.status
+        return payload, 200
+
+    def wait_for_run(
+        self, gateway_id: str, user_subject, timeout=None, poll_interval=None
+    ):
+        """
+        Bounded, polling counterpart to wait(): blocks until the job reaches
+        a terminal state (see TERMINAL_STATUSES) or the timeout expires.
+        Deliberately never calls the executor's unbounded submitted_run.wait()
+        so a single request cannot outlive the WSGI worker timeout.
+
+        Timeout expiry is not an error: the current status comes back with a
+        200 and timed_out=True, and the caller can re-issue to keep waiting.
+        The job is resolved once and polled through the same in-memory handle
+        (committing mid-loop would expire it and re-hydrate from the blob).
+        :param timeout: seconds to block; defaults to MLTF_WAIT_TIMEOUT_SECONDS
+            or DEFAULT_WAIT_TIMEOUT_SECONDS, clamped to the worker-safe ceiling
+        :param poll_interval: seconds between status checks; defaults to
+            MLTF_WAIT_POLL_INTERVAL_SECONDS
+        :return: (payload, status_code) tuple
+        """
+        if timeout is None:
+            timeout = _env_float(
+                "MLTF_WAIT_TIMEOUT_SECONDS", DEFAULT_WAIT_TIMEOUT_SECONDS
+            )
+        timeout = max(0.0, min(float(timeout), WAIT_TIMEOUT_CEILING_SECONDS))
+        if poll_interval is None:
+            poll_interval = _env_float(
+                "MLTF_WAIT_POLL_INTERVAL_SECONDS", DEFAULT_WAIT_POLL_INTERVAL_SECONDS
+            )
+        poll_interval = max(0.05, min(float(poll_interval), 30.0))
+
+        run, error = self._resolve_run(gateway_id, user_subject)
+        if error:
+            return error
+
+        deadline = time.monotonic() + timeout
+        while True:
+            run.update_status_from_submitted_run()
+            payload = run.to_client_json()
+            payload["status"] = run.status
+            terminal = payload["status"] in TERMINAL_STATUSES
+            if terminal or time.monotonic() >= deadline:
+                payload["timed_out"] = not terminal
+                payload["wait_timeout_seconds"] = timeout
+                db.session.commit()
+                return payload, 200
+            time.sleep(poll_interval)
 
     def show_details(self, run_id: str, user_subject, show_logs: bool):
         """Get details of a run."""

@@ -27,6 +27,12 @@ class Response:
     def json(self):
         return self.wrapped.json
 
+    @property
+    def text(self):
+        if hasattr(self.wrapped, "get_data"):
+            return self.wrapped.get_data(as_text=True)
+        return str(self.wrapped)
+
 
 class RequestAdaptor:
     def __init__(self, gateway_uri):
@@ -156,8 +162,10 @@ class RESTAdapter:
         return response.json()
 
     def wait(self, run_id) -> dict:
-        # Prepare the request URL
-        url = f"wait/{run_id}"
+        # Server-side wait is bounded (default 240s, cap 300s): a response
+        # with timed_out=true means the job is still running and the caller
+        # should re-issue the request.
+        url = f"api/wait/{run_id}"
 
         # Prepare headers with authentication
         headers = {}
@@ -173,7 +181,7 @@ class RESTAdapter:
 
     def get_status(self, run_id):
         # Prepare the request URL
-        url = f"status/{run_id}"
+        url = f"api/status/{run_id}"
 
         # Prepare headers with authentication
         headers = {}
