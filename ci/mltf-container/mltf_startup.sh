@@ -11,9 +11,17 @@ source /srv/venv/bin/activate
 mkdir -p /srv/run
 cd /srv/run
 MLTF_PORT=${MLTF_PORT:-${PORT:-8080}}
-MLTF_IP=${MLTF_IP:-localhost}
-for ((;;)); do
-    mltf server --port ${MLTF_PORT} --host ${MLTF_IP} "$@"
-    echo "Server died, restarting"
-    sleep 5
-done
+MLTF_IP=${MLTF_IP:-0.0.0.0}
+
+# Serve the app factory under a production WSGI server (same recipe as
+# docks/gateway/cmd.sh). Workers default to 1 because the executor holds
+# per-process token state; raise MLTF_WORKERS only once multi-worker
+# token refresh is verified.
+exec gunicorn \
+    --bind "${MLTF_IP}:${MLTF_PORT}" \
+    --workers "${MLTF_WORKERS:-1}" \
+    --timeout "${MLTF_TIMEOUT:-300}" \
+    --no-control-socket \
+    --access-logfile - \
+    --error-logfile - \
+    "mltf_gateway.server.app:create_app()"
