@@ -28,15 +28,14 @@ LABEL org.opencontainers.image.source=https://github.com/accre/mltf-gateway
 # Same dance as before, install stuff as root then switch to nobody
 RUN chown nobody /srv && \
     apt update && \
-    apt install --no-install-recommends -y supervisor && \
+    apt install --no-install-recommends -y tini && \
     apt clean && \
     rm -rf /var/lib/apt/lists/*
 
-# This config file references a dummy mltf_startup.sh that actually starts the service
-COPY --chown=nobody ci/mltf-container/supervisord.conf /etc/supervisord.conf
 USER nobody
 COPY --chown=nobody ci/mltf-container/mltf_startup.sh /srv/
 COPY --from=builder --chown=nobody /srv/venv /srv/venv
 
 WORKDIR /srv
-CMD ["/usr/bin/supervisord"]
+ENTRYPOINT ["/usr/bin/tini","--"]
+CMD ["/srv/mltf_startup.sh"]
