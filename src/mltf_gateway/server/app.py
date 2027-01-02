@@ -7,6 +7,7 @@ import time
 from dotenv import load_dotenv
 from flask import Flask, render_template, g, session, jsonify
 from flask_login import login_required
+from prometheus_flask_exporter import PrometheusMetrics
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 import mltf_gateway.server.constants as constants
@@ -14,6 +15,7 @@ from ..executors.ssam_executor import get_jwt_expiration
 from .api_views.gateway_api import gateway_api_bp
 from .api_views.token_api import token_api_bp
 from .extensions import db, login_manager
+from .metrics import new_metrics_registry
 from .models.user import User
 from .utils import init_db
 from .views.auth import auth_bp
@@ -146,6 +148,13 @@ def create_app():
     # init extensions
     db.init_app(app)
     login_manager.init_app(app)
+    # Serve Prometheus HTTP RED metrics (per-route request totals, error
+    # counts, latency histograms) at /metrics on the gateway's own port.
+    # Deliberately unauthenticated: the in-cluster Prometheus scrapes it via
+    # prometheus.io/scrape annotations on the gateway Service.
+    # Application metrics (e.g. job submissions) live in .metrics and share
+    # this endpoint through the registry bridge in new_metrics_registry().
+    PrometheusMetrics(app, registry=new_metrics_registry())
     if not hasattr(app, "extensions"):
         app.extensions = {}
 

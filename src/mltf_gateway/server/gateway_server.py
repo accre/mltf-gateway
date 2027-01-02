@@ -95,7 +95,11 @@ class GatewayServer:
     ):
         if executor:
             self.executor = executor
+            # A hand-built executor has no name; use its class so metrics
+            # still carry a meaningful executor label.
+            self.executor_name = type(executor).__name__
         else:
+            self.executor_name = executor_name
             if executor_name == "local":
                 self.executor = LocalExecutor()
             elif executor_name == "slurm":
