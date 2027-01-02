@@ -7,7 +7,6 @@ import time
 from dotenv import load_dotenv
 from flask import Flask, render_template, g, session, jsonify
 from flask_login import login_required
-from prometheus_client import CollectorRegistry
 from prometheus_flask_exporter import PrometheusMetrics
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -23,6 +22,23 @@ from .views.token import token_bp
 from .gateway_server import GatewayServer
 
 logger = logging.getLogger(__name__)
+
+_metrics_initialized = False
+
+
+def _init_metrics(app):
+    """
+    Attach the Prometheus exporter to the first app built in this process.
+
+    /metrics then serves flask RED series plus the custom counters from the
+    default registry; subsequent create_app() calls (tests) skip it because
+    prometheus_client collectors are process-global.
+    """
+    global _metrics_initialized
+    if _metrics_initialized:
+        return
+    PrometheusMetrics(app)
+    _metrics_initialized = True
 
 
 def init_routes(app):
@@ -163,10 +179,9 @@ def create_app():
 
     init_routes(app)
 
-    # RED metrics per route, served unauthenticated on /metrics at the app
-    # port; a private CollectorRegistry keeps repeated create_app() calls
-    # (tests) from double-registering on the process-default registry.
-    PrometheusMetrics(app, registry=CollectorRegistry())
+    # One metrics surface per process (RED + counters on the default
+    # registry); repeated create_app() calls in tests must not re-register.
+    _init_metrics(app)
 
     with app.app_context():
         if not skip_init_db:

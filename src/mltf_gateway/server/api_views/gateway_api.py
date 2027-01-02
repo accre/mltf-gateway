@@ -4,6 +4,7 @@ import tempfile
 from flask import Blueprint, jsonify, g, request, current_app
 
 from ..utils import require_oauth_token
+from ..metrics import JOB_SUBMISSIONS
 
 gateway_api_bp = Blueprint("gateway_api", __name__)
 
@@ -52,18 +53,23 @@ def submit():
     with tempfile.NamedTemporaryFile(delete=False) as tmp:
         tarball.save(tmp.name)
         executor = current_app.extensions["mltf_gateway"]
-        run_reference = executor.enqueue_run_client(
-            run_id=run_id,
-            tarball_path=tmp.name,
-            entry_point=entry_point,
-            params=params,
-            backend_config=backend_config,
-            tracking_uri=tracking_uri,
-            experiment_id=experiment_id,
-            user_subj=user_subj,
-            runtime_token=runtime_token,
-            name=name,
-        )
+        try:
+            run_reference = executor.enqueue_run_client(
+                run_id=run_id,
+                tarball_path=tmp.name,
+                entry_point=entry_point,
+                params=params,
+                backend_config=backend_config,
+                tracking_uri=tracking_uri,
+                experiment_id=experiment_id,
+                user_subj=user_subj,
+                runtime_token=runtime_token,
+                name=name,
+            )
+        except Exception:
+            JOB_SUBMISSIONS.labels(outcome="rejected").inc()
+            raise
+        JOB_SUBMISSIONS.labels(outcome="accepted").inc()
         return jsonify(run_reference.__dict__)
 
 
