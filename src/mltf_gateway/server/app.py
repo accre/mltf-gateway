@@ -7,6 +7,8 @@ import time
 from dotenv import load_dotenv
 from flask import Flask, render_template, g, session, jsonify
 from flask_login import login_required
+from prometheus_client import CollectorRegistry
+from prometheus_flask_exporter import PrometheusMetrics
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 import mltf_gateway.server.constants as constants
@@ -160,6 +162,11 @@ def create_app():
         logger.warning("Gateway running in degraded mode")
 
     init_routes(app)
+
+    # RED metrics per route, served unauthenticated on /metrics at the app
+    # port; a private CollectorRegistry keeps repeated create_app() calls
+    # (tests) from double-registering on the process-default registry.
+    PrometheusMetrics(app, registry=CollectorRegistry())
 
     with app.app_context():
         if not skip_init_db:
