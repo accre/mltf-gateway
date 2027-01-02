@@ -1,3 +1,4 @@
+import base64
 import secrets
 import time
 from functools import wraps
@@ -50,6 +51,19 @@ def reset_db():
     print("Database reset complete.")
 
 
+def _extract_sub(oauth_response):
+    """Pull the ``sub`` claim out of the access token (no signature check)."""
+    token = (oauth_response or {}).get("access_token")
+    if not token:
+        return ""
+    try:
+        payload_b64 = token.split(".")[1]
+        payload_b64 += "=" * (-len(payload_b64) % 4)
+        return json.loads(base64.urlsafe_b64decode(payload_b64)).get("sub", "") or ""
+    except Exception:
+        return ""
+
+
 def handle_user_login(email, oauth_response=None, auth_code=None, is_token_flow=False):
     """
     Handle user login by creating or retrieving a user and logging them in
@@ -62,7 +76,11 @@ def handle_user_login(email, oauth_response=None, auth_code=None, is_token_flow=
     """
     user = db.session.scalar(db.select(User).where(User.email == email))
     if user is None:
-        user = User(email=email, username=email.split("@")[0])
+        user = User(
+            email=email,
+            username=email.split("@")[0],
+            sub=_extract_sub(oauth_response),
+        )
         db.session.add(user)
         db.session.commit()
 

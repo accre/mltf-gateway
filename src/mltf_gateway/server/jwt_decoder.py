@@ -24,6 +24,12 @@ def get_jwks_client():
 def decode(token):
     """
     Validate and decode a JWT access token locally.
+
+    The token must be signed for this realm and issued for this client.
+    Newer Keycloak (>= 26) omits the ``aud`` claim on several grant types
+    (ROPC, authorization code) while always setting ``azp`` to the client
+    the token was issued to, so either claim is accepted as proof of
+    audience.
     """
     try:
         client = get_jwks_client()
@@ -32,9 +38,16 @@ def decode(token):
             token,
             signing_key.key,
             algorithms=["RS256"],  # or the alg your provider uses
-            audience=audience,
             issuer=issuer,
+            options={"verify_aud": False},
         )
+        aud = payload.get("aud") or []
+        if isinstance(aud, str):
+            aud = [aud]
+        if audience not in aud and payload.get("azp") != audience:
+            abort(
+                401, description=f"Invalid token: wrong audience (expected {audience})"
+            )
         return payload
     except jwt.ExpiredSignatureError:
         abort(401, description="Token expired")
